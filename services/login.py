@@ -13,6 +13,7 @@ from aiomysql import Error as aiomysqlerror
 from jwt_auth import access_security, refresh_security
 import hashlib
 from utils.fn_conv_str import serialize_data
+from app.core.roles import ADMIN_LOGIN_ROLES
 
 # Untuk Routingnya jadi http://192.xx.xx.xx:5500/api
 app = APIRouter(deprecated=True)
@@ -49,7 +50,7 @@ async def login(request: Request):
             raise HTTPException(status_code=404, detail="User Not Found")
 
           if "is_admin" in payload:
-            if payload["is_admin"] == 1 and items["roles"] not in ["admin", "owner"]:
+            if payload["is_admin"] == 1 and items["roles"] not in ADMIN_LOGIN_ROLES:
               raise HTTPException(status_code=401, detail="Akses Anda Dibatasi")
 
           if items["status"] == "nonaktif":

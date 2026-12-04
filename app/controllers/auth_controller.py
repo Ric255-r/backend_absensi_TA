@@ -5,6 +5,7 @@ from fastapi import HTTPException
 from fastapi_jwt import JwtAuthorizationCredentials
 
 from app.core.serializer import serialize_data
+from app.core.roles import ADMIN_LOGIN_ROLES, ROLE_DEVELOPER, normalize_role
 from app.core.subscription import ensure_active_subscription_or_raise
 from app.models import Akun
 from app.schemas.requests.auth import LoginRequest
@@ -16,8 +17,6 @@ def _token_subject(auth_user: JwtAuthorizationCredentials | dict) -> dict:
 
 
 async def login_user(payload: LoginRequest) -> dict:
-  await ensure_active_subscription_or_raise()
-
   user_data_rows = await Akun.filter(username=payload.username).limit(1).values(
     "username",
     "passwd",
@@ -35,7 +34,7 @@ async def login_user(payload: LoginRequest) -> dict:
   if not user_data:
     raise HTTPException(status_code=404, detail="User Not Found")
 
-  if payload.is_admin == 1 and user_data["roles"] not in ["admin", "owner"]:
+  if payload.is_admin == 1 and user_data["roles"] not in ADMIN_LOGIN_ROLES:
     raise HTTPException(status_code=401, detail="Akses Anda Dibatasi")
 
   if user_data["status"] == "nonaktif":
@@ -51,6 +50,9 @@ async def login_user(payload: LoginRequest) -> dict:
   req_passwd = hashlib.md5(str(payload.passwd).encode()).hexdigest()
   if req_passwd != user_data["passwd"].strip():
     raise HTTPException(status_code=401, detail="Password Salah")
+
+  if normalize_role(user_data["roles"]) != ROLE_DEVELOPER:
+    await ensure_active_subscription_or_raise()
 
   is_first_time_bind = False
   if payload.is_admin is None:
@@ -149,8 +151,9 @@ async def refresh_user_token(auth_user: JwtAuthorizationCredentials) -> dict:
   if not auth_user:
     raise HTTPException(status_code=401, detail="Invalid token payload")
 
-  await ensure_active_subscription_or_raise()
   subject = _token_subject(auth_user)
+  if normalize_role(subject.get("roles")) != ROLE_DEVELOPER:
+    await ensure_active_subscription_or_raise()
 
   item = await Akun.filter(karyawan_id=subject["id_karyawan"]).limit(1).values(
     "username",

@@ -5,13 +5,16 @@ from app.core.subscription import (
   ensure_active_subscription_or_raise,
   get_internal_job_token,
 )
+from app.core.roles import ROLE_DEVELOPER, normalize_role
 from jwt_auth import verify_jwt
 
 
 async def require_active_subscription(
   user: JwtAuthorizationCredentials = Depends(verify_jwt),
 ) -> JwtAuthorizationCredentials:
-  await ensure_active_subscription_or_raise()
+  subject = user.subject if hasattr(user, "subject") else user
+  if normalize_role(subject.get("roles")) != ROLE_DEVELOPER:
+    await ensure_active_subscription_or_raise()
   return user
 
 

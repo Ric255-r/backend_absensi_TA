@@ -4,6 +4,7 @@ from fastapi_jwt import JwtAuthorizationCredentials
 
 from app.controllers import subscription_controller
 from app.core.audit import enable_audit, set_audit_actor
+from app.core.roles import SUBSCRIPTION_ADMIN_ROLES, normalize_role
 from app.schemas.requests.admin import (
   SubscriptionCreateRequest,
   SubscriptionExpireRequest,
@@ -22,7 +23,7 @@ async def verify_subscription_admin(
   user: JwtAuthorizationCredentials = Depends(verify_jwt),
 ) -> JwtAuthorizationCredentials:
   payload = _subject(user)
-  if payload.get("roles") not in {"admin", "owner"}:
+  if normalize_role(payload.get("roles")) not in SUBSCRIPTION_ADMIN_ROLES:
     raise HTTPException(status_code=403, detail="Akses subscription dibatasi")
 
   enable_audit(True)
