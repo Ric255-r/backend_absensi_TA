@@ -23,6 +23,7 @@ from app.models import (
 from app.models.pengajuan_absen import PengajuanAbsen
 from app.realtime.absensi_ws import absensi_connections
 from app.schemas.requests.absensi import CheckInRequest, CheckOutRequest
+from services.face_recognition_service import verify_employee_face
 from utils.fn_log_users import logger as logger_user
 
 FOTO_CHECKIN = str(get_upload_dir("attendance", "checkin"))
@@ -75,6 +76,11 @@ def _day_to_indo(day_name_en: str) -> str:
 def save_upload_file(upload: UploadFile, dest: str) -> None:
   with open(dest, "wb") as f:
     shutil.copyfileobj(upload.file, f)  # stream, no read() besar ke memori
+
+
+def save_bytes_to_file(file_bytes: bytes, dest: str) -> None:
+  with open(dest, "wb") as f:
+    f.write(file_bytes)
 
 
 async def get_attendance_data(
@@ -266,6 +272,34 @@ async def store_check_in_attendance(
   waktu_checkin_sekarang = datetime.combine(now.date(), db_now_time)
   is_telat = 1 if waktu_checkin_sekarang > batas_waktu_checkin else 0
 
+  # 1. Baca bytes foto agar bisa langsung diverifikasi oleh InsightFace
+  photo_bytes = await photo.read()
+
+  # 2. Jalankan verifikasi wajah jika fitur auto-approve aktif
+  face_auto_enabled = bool(getattr(config, "face_auto_approve_enabled", True))
+  face_threshold = float(getattr(config, "face_similarity_threshold", 0.60))
+
+  if face_auto_enabled:
+    face_result = await verify_employee_face(
+      id_karyawan=user["id_karyawan"],
+      image_bytes=photo_bytes,
+      threshold=face_threshold,
+    )
+    face_score_checkin = face_result["score"]
+    face_status_checkin = face_result["status"]
+    if face_result["is_matched"]:
+      status_absen = "approved"
+      approval_source = "auto_face"
+    else:
+      status_absen = "pending"
+      approval_source = "manual"
+  else:
+    face_score_checkin = None
+    face_status_checkin = "disabled"
+    status_absen = "pending"
+    approval_source = "manual"
+
+  # 3. Simpan data absensi ke database
   filename = f"{uuid.uuid4()}.jpg"
   file_location = os.path.join(FOTO_CHECKIN, filename)
   os.makedirs(FOTO_CHECKIN, exist_ok=True)
@@ -280,6 +314,10 @@ async def store_check_in_attendance(
       foto_checkin=filename,
       is_telat=is_telat,
       pengajuan=payload.pengajuan or "hadir",
+      status_absen=status_absen,
+      face_score_checkin=face_score_checkin,
+      face_status_checkin=face_status_checkin,
+      approval_source=approval_source,
       using_db=db,
     )
 
@@ -295,6 +333,8 @@ async def store_check_in_attendance(
           json.dumps(
             {
               "message": f"Check in baru dari {data_karyawan['nama_karyawan']}",
+              "status_absen": status_absen,
+              "approval_source": approval_source,
               "data": serialize_data(data_karyawan),
             }
           )
@@ -302,10 +342,17 @@ async def store_check_in_attendance(
       except Exception:
         pass
 
-  background_task.add_task(save_upload_file, photo, file_location)
-  logger_user.info(f"Karyawan: {user['nama_karyawan']} Mengajukan Presensi Check In")
+  # 4. Simpan file foto ke storage di background
+  background_task.add_task(save_bytes_to_file, photo_bytes, file_location)
+  logger_user.info(f"Karyawan: {user['nama_karyawan']} Mengajukan Presensi Check In ({status_absen})")
 
-  return {"status": STATUS_OK, "message": "Sukses Simpan Data"}
+  return {
+    "status": STATUS_OK,
+    "message": "Sukses Simpan Data",
+    "status_absen": status_absen,
+    "face_status": face_status_checkin,
+    "face_score": face_score_checkin,
+  }
 
 
 async def store_check_out_attendance(
@@ -317,23 +364,60 @@ async def store_check_out_attendance(
   now = datetime.now()
   day_start, day_end = _day_bounds(now)
 
+  # 1. Cari data absensi hari ini (karyawan harus sudah check-in)
+  absensi = await Absensi.filter(
+    tanggal_absen__gte=day_start,
+    tanggal_absen__lt=day_end,
+    karyawan_id=user["id_karyawan"],
+  ).first()
+  if not absensi:
+    raise HTTPException(status_code=404, detail=MESSAGE_NO_CHECKIN_FOR_CHECKOUT)
+
+  # 2. Baca bytes foto checkout dan ambil konfigurasi face recognition
+  photo_bytes = await photo.read()
+  config_rows = await KonfigurasiAplikasi.all().order_by("id_pengaturan").limit(1)
+  config = config_rows[0] if config_rows else None
+  face_auto_enabled = bool(getattr(config, "face_auto_approve_enabled", True)) if config else True
+  face_threshold = float(getattr(config, "face_similarity_threshold", 0.60)) if config else 0.60
+
+  # 3. Verifikasi wajah checkout dan tentukan status akhir absensi
+  if face_auto_enabled:
+    face_result = await verify_employee_face(
+      id_karyawan=user["id_karyawan"],
+      image_bytes=photo_bytes,
+      threshold=face_threshold,
+    )
+    face_score_checkout = face_result["score"]
+    face_status_checkout = face_result["status"]
+    if face_result["is_matched"]:
+      new_status_absen = absensi.status_absen
+      new_approval_source = absensi.approval_source
+    else:
+      # Jika wajah checkout tidak cocok, turunkan ke pending agar dicek admin
+      new_status_absen = "pending"
+      new_approval_source = "manual"
+  else:
+    face_score_checkout = None
+    face_status_checkout = "disabled"
+    new_status_absen = absensi.status_absen
+    new_approval_source = absensi.approval_source
+
+  # 4. Update data checkout ke database
   filename = f"{uuid.uuid4()}.jpg"
   file_location = os.path.join(FOTO_CHECKOUT, filename)
   os.makedirs(FOTO_CHECKOUT, exist_ok=True)
 
   async with in_transaction() as db:
-    updated = await Absensi.filter(
-      tanggal_absen__gte=day_start,
-      tanggal_absen__lt=day_end,
-      karyawan_id=user["id_karyawan"],
-    ).using_db(db).update(
+    await Absensi.filter(id_absensi=absensi.id_absensi).using_db(db).update(
       check_out=now,
       latitude_checkout=payload.latitude_checkout,
       longitude_checkout=payload.longitude_checkout,
       foto_checkout=filename,
+      face_score_checkout=face_score_checkout,
+      face_status_checkout=face_status_checkout,
+      status_absen=new_status_absen,
+      approval_source=new_approval_source,
     )
-    if updated == 0:
-      raise HTTPException(status_code=404, detail=MESSAGE_NO_CHECKIN_FOR_CHECKOUT)
 
   data_karyawan_rows = await Karyawan.filter(id_karyawan=user["id_karyawan"]).limit(1).values(
     "id_karyawan", "nama_karyawan"
@@ -347,6 +431,8 @@ async def store_check_out_attendance(
           json.dumps(
             {
               "message": f"Absen checkout baru dari {data_karyawan['nama_karyawan']}",
+              "status_absen": new_status_absen,
+              "approval_source": new_approval_source,
               "data": serialize_data(data_karyawan),
             }
           )
@@ -354,7 +440,14 @@ async def store_check_out_attendance(
       except Exception:
         pass
 
-  background_task.add_task(save_upload_file, photo, file_location)
-  logger_user.info(f"Karyawan: {user['nama_karyawan']} Mengajukan Presensi Check Out")
+  # 5. Simpan file foto checkout di background
+  background_task.add_task(save_bytes_to_file, photo_bytes, file_location)
+  logger_user.info(f"Karyawan: {user['nama_karyawan']} Mengajukan Presensi Check Out ({new_status_absen})")
 
-  return {"status": STATUS_OK, "message": "Sukses Update Data Absensi"}
+  return {
+    "status": STATUS_OK,
+    "message": "Sukses Update Data Absensi",
+    "status_absen": new_status_absen,
+    "face_status": face_status_checkout,
+    "face_score": face_score_checkout,
+  }
