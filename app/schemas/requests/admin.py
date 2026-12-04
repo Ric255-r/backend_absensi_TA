@@ -48,6 +48,13 @@ class KonfigurasiUpdateRequest(BaseModel):
   id_pengaturan: int
   toleransi_terlambat: int
   maks_hari_cuti: int
+  face_auto_approve_enabled: bool = True
+  face_similarity_threshold: float = 0.60
+
+
+class FaceDatasetReviewRequest(BaseModel):
+  status: Literal["approved", "rejected"]
+  alasan_penolakan: str | None = None
 
 
 class JadwalUpdateRequest(BaseModel):

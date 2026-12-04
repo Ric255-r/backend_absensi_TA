@@ -2,13 +2,15 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
 from fastapi_jwt import JwtAuthorizationCredentials
 
-from app.controllers import admin_controller
+from app.controllers import admin_controller, face_controller
 from app.core.audit import enable_audit, set_audit_actor
+from app.core.roles import ADMIN_ROLES, normalize_role
 from app.dependencies import require_active_admin_subscription
 from app.schemas.requests.admin import (
   AkunCreateRequest,
   AkunUpdateRequest,
   DepartemenCreateRequest,
+  FaceDatasetReviewRequest,
   HariLiburCreateRequest,
   HariLiburUpdateRequest,
   JadwalUpdateRequest,
@@ -38,6 +40,10 @@ from app.schemas.responses.admin import (
 async def verify_jwt_admin(
   user: JwtAuthorizationCredentials = Depends(require_active_admin_subscription),
 ):
+  payload = user.subject if hasattr(user, "subject") else user
+  if normalize_role(payload.get("roles")) not in ADMIN_ROLES:
+    raise HTTPException(status_code=403, detail="Akses admin dibatasi")
+
   enable_audit(True)
   set_audit_actor(user)
   return user
@@ -65,6 +71,11 @@ async def regis_karyawan(payload: KaryawanCreateRequest):
 async def regis_akun(payload: AkunCreateRequest):
   try:
     return await admin_controller.regis_akun(payload)
+  except HTTPException as e:
+    return JSONResponse(
+      content={"status": "error", "message": e.detail},
+      status_code=e.status_code,
+    )
   except Exception as e:
     return JSONResponse(
       content={"status": "error", "message": str(e)},
@@ -503,6 +514,62 @@ async def delete_hari_libur(
 ):
   try:
     return await admin_controller.delete_hari_libur(id_libur, actor=user)
+  except HTTPException as e:
+    return JSONResponse(
+      content={"status": "error", "message": e.detail},
+      status_code=e.status_code,
+    )
+  except Exception as e:
+    return JSONResponse(content={"status": "error", "message": str(e)}, status_code=500)
+
+
+@router.get("/face_datasets")
+async def get_face_datasets(
+  status: str | None = Query(None),
+):
+  try:
+    return await face_controller.get_all_face_datasets_for_admin(status_filter=status)
+  except HTTPException as e:
+    return JSONResponse(
+      content={"status": "error", "message": e.detail},
+      status_code=e.status_code,
+    )
+  except Exception as e:
+    return JSONResponse(content={"status": "error", "message": str(e)}, status_code=500)
+
+
+@router.put("/face_datasets/{id_karyawan}/review", response_model=APIMessage)
+async def review_face_dataset(
+  id_karyawan: str,
+  payload: FaceDatasetReviewRequest,
+  user: JwtAuthorizationCredentials = Depends(verify_jwt_admin),
+):
+  try:
+    return await face_controller.review_employee_face_dataset(
+      id_karyawan=id_karyawan,
+      status=payload.status,
+      alasan_penolakan=payload.alasan_penolakan,
+      actor=user,
+    )
+  except HTTPException as e:
+    return JSONResponse(
+      content={"status": "error", "message": e.detail},
+      status_code=e.status_code,
+    )
+  except Exception as e:
+    return JSONResponse(content={"status": "error", "message": str(e)}, status_code=500)
+
+
+@router.delete("/face_datasets/{id_karyawan}", response_model=APIMessage)
+async def delete_face_dataset(
+  id_karyawan: str,
+  user: JwtAuthorizationCredentials = Depends(verify_jwt_admin),
+):
+  try:
+    return await face_controller.delete_employee_face_dataset(
+      id_karyawan=id_karyawan,
+      actor=user,
+    )
   except HTTPException as e:
     return JSONResponse(
       content={"status": "error", "message": e.detail},

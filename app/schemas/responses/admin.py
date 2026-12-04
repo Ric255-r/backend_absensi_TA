@@ -55,6 +55,8 @@ class KonfigurasiItemResponse(BaseModel):
   id_pengaturan: int
   toleransi_terlambat: int
   maks_hari_cuti: int
+  face_auto_approve_enabled: bool = True
+  face_similarity_threshold: float = 0.60
 
 
 class DashboardKaryawanCountResponse(BaseModel):
@@ -136,6 +138,7 @@ class DashboardAbsensiItemResponse(BaseModel):
   id_absensi: int
   id_karyawan: str
   nama_karyawan: str | None = None
+  nama_departemen: str | None = None
   tanggal_absen: datetime
   check_in: datetime | None = None
   check_out: datetime | None = None
@@ -144,3 +147,10 @@ class DashboardAbsensiItemResponse(BaseModel):
   is_telat: int
   alasan_penolakan: str | None = None
   foto_lampiran: str | None = None
+  foto_checkin: str | None = None
+  foto_checkout: str | None = None
+  face_score_checkin: float | None = None
+  face_score_checkout: float | None = None
+  face_status_checkin: str | None = None
+  face_status_checkout: str | None = None
+  approval_source: str | None = None

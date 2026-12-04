@@ -28,6 +28,7 @@ from app.models import (
 )
 from app.models.absensi import Absensi
 from app.core.audit import audit_action, log_audit
+from app.core.roles import ROLE_DEVELOPER, normalize_role
 from app.models.jadwal_mingguan_karyawan import JadwalMingguanKaryawan
 from app.schemas.requests.admin import (
   AkunCreateRequest,
@@ -117,6 +118,12 @@ async def regis_karyawan(payload: KaryawanCreateRequest) -> dict:
 
 
 async def regis_akun(payload: AkunCreateRequest) -> dict:
+  if normalize_role(payload.roles) == ROLE_DEVELOPER:
+    raise HTTPException(
+      status_code=403,
+      detail="Akun developer tidak boleh dibuat dari menu admin.",
+    )
+
   passwd = hashlib.md5(str(payload.passwd).encode()).hexdigest()
   await Akun.create(
     username=payload.username,
@@ -177,7 +184,7 @@ async def get_karyawan(id_karyawan: str | None = None):
 
 
 async def get_akun(username: str | None = None):
-  query = Akun.all()
+  query = Akun.exclude(roles=ROLE_DEVELOPER)
   if username:
     items = (
       await query.filter(username=username)
@@ -252,7 +259,13 @@ async def get_konfigurasi():
     await KonfigurasiAplikasi.all()
     .order_by("id_pengaturan")
     .limit(1)
-    .values("id_pengaturan", "toleransi_terlambat", "maks_hari_cuti")
+    .values(
+      "id_pengaturan",
+      "toleransi_terlambat",
+      "maks_hari_cuti",
+      "face_auto_approve_enabled",
+      "face_similarity_threshold",
+    )
   )
   return items[0] if items else None
 
@@ -292,6 +305,13 @@ async def get_absensi(tgl: str | None = None):
       "status_absen",
       "is_telat",
       "alasan_penolakan",
+      "foto_checkin",
+      "foto_checkout",
+      "face_score_checkin",
+      "face_score_checkout",
+      "face_status_checkin",
+      "face_status_checkout",
+      "approval_source",
       "karyawan__nama_karyawan",
       "karyawan__departemen__nama_departemen",
     )
@@ -337,6 +357,13 @@ async def get_absensi(tgl: str | None = None):
       "is_telat": data["is_telat"],
       "alasan_penolakan": data["alasan_penolakan"],
       "foto_lampiran": lampiran,
+      "foto_checkin": data["foto_checkin"],
+      "foto_checkout": data["foto_checkout"],
+      "face_score_checkin": data["face_score_checkin"],
+      "face_score_checkout": data["face_score_checkout"],
+      "face_status_checkin": data["face_status_checkin"],
+      "face_status_checkout": data["face_status_checkout"],
+      "approval_source": data["approval_source"],
     }
     hasil_akhir.append(item_bersih)
 
@@ -1349,6 +1376,16 @@ async def update_akun(
   akun = await Akun.filter(username=username).first()
   if not akun:
     raise HTTPException(status_code=404, detail="Data akun tidak ditemukan")
+  if normalize_role(akun.roles) == ROLE_DEVELOPER:
+    raise HTTPException(
+      status_code=403,
+      detail="Akun developer tidak boleh diedit dari menu admin.",
+    )
+  if normalize_role(payload.roles) == ROLE_DEVELOPER:
+    raise HTTPException(
+      status_code=403,
+      detail="Role developer tidak boleh diberikan dari menu admin.",
+    )
 
   akun.passwd = hashlib.md5(str(payload.passwd).encode()).hexdigest()
   akun.roles = payload.roles
@@ -1370,6 +1407,8 @@ async def update_konfigurasi(
 
   konfigurasi.toleransi_terlambat = payload.toleransi_terlambat
   konfigurasi.maks_hari_cuti = payload.maks_hari_cuti
+  konfigurasi.face_auto_approve_enabled = payload.face_auto_approve_enabled
+  konfigurasi.face_similarity_threshold = payload.face_similarity_threshold
   await konfigurasi.save()
   return {"status": "ok", "message": "Sukses Simpan Data"}
 
@@ -1436,8 +1475,9 @@ async def update_status_absensi(
       )
       absensi.status_absen = item["status_absen"]
       absensi.alasan_penolakan = item.get("alasan_penolakan", None)
+      absensi.approval_source = "manual"
       with audit_action(action_name, {"mode": "bulk"}):
-        await absensi.save(update_fields=["status_absen", "alasan_penolakan"])
+        await absensi.save(update_fields=["status_absen", "alasan_penolakan", "approval_source"])
 
       log_message = (
         f"ADMIN  MENGUPDATE STATUS ABSENSI untuk Karyawan [{item['id_karyawan']}] "
@@ -1474,8 +1514,9 @@ async def update_status_absensi(
     absensi.alasan_penolakan = (
       payload.alasan_penolakan if payload.alasan_penolakan else None
     )
+    absensi.approval_source = "manual"
     with audit_action(action_name, {"mode": "single"}):
-      await absensi.save(update_fields=["status_absen", "alasan_penolakan"])
+      await absensi.save(update_fields=["status_absen", "alasan_penolakan", "approval_source"])
 
     log_message = (
       f"ADMIN  MENGUPDATE STATUS ABSENSI untuk Karyawan [{payload.id_karyawan}] "
@@ -1660,6 +1701,11 @@ async def unbind_device(
   akun = await Akun.filter(username=username).first()
   if not akun:
     raise HTTPException(status_code=404, detail="Akun tidak ditemukan")
+  if normalize_role(akun.roles) == ROLE_DEVELOPER:
+    raise HTTPException(
+      status_code=403,
+      detail="Akun developer tidak boleh diubah dari menu admin.",
+    )
 
   akun.device_id = None
   with audit_action("edit", {"activity": "unbind_device"}):
@@ -1685,6 +1731,11 @@ async def delete_akun(
   akun = await Akun.filter(username=username).first()
   if not akun:
     raise HTTPException(status_code=404, detail="Data akun tidak ditemukan")
+  if normalize_role(akun.roles) == ROLE_DEVELOPER:
+    raise HTTPException(
+      status_code=403,
+      detail="Akun developer tidak boleh dihapus dari menu admin.",
+    )
   await akun.delete()
   return {"status": "ok", "message": "Sukses Delete Data"}
 
