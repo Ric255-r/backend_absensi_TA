@@ -1565,22 +1565,7 @@ async def update_pengajuan(
     raise HTTPException(status_code=404, detail="Data pengajuan tidak ditemukan")
 
   async with in_transaction() as db:
-    if payload.alasan_penolakan is not None:
-      updated = (
-        await PengajuanAbsen.filter(
-          id_pengajuan=payload.id_pengajuan,
-          karyawan_id=payload.id_karyawan,
-        )
-        .using_db(db)
-        .update(
-          status=payload.status,
-          alasan_penolakan=payload.alasan_penolakan,
-        )
-      )
-      if updated == 0:
-        raise HTTPException(status_code=404, detail="Data pengajuan tidak ditemukan")
-
-    elif payload.status == "approved":
+    if payload.status == "approved":
       start_d = datetime.strptime(payload.tanggal_mulai, "%Y-%m-%d").date()
       end_d = datetime.strptime(payload.tanggal_akhir, "%Y-%m-%d").date()
 
@@ -1590,6 +1575,12 @@ async def update_pengajuan(
       days_in_range = list(_daterange_inclusive(start_d, end_d))
       day_start = datetime.combine(start_d, time.min)
       day_end = datetime.combine(end_d + timedelta(days=1), time.min)
+
+      holiday_rows = await HariLibur.filter(
+        tanggal__gte=start_d,
+        tanggal__lte=end_d,
+      ).values_list("tanggal", flat=True)
+      holiday_dates = set(holiday_rows)
 
       existing_rows = (
         await Absensi.filter(
@@ -1605,12 +1596,20 @@ async def update_pengajuan(
       }
 
       for current_date in days_in_range:
+        # Lewati hari Minggu (weekday == 6) dan hari libur nasional/cuti bersama
+        if current_date.weekday() == 6 or current_date in holiday_dates:
+          continue
+
         absensi_id = existing_dates.get(current_date)
         if absensi_id:
           await (
             Absensi.filter(id_absensi=absensi_id)
             .using_db(db)
-            .update(status_absen=payload.status)
+            .update(
+              pengajuan=payload.tipe_pengajuan,
+              status_absen="approved",
+              approval_source="manual",
+            )
           )
           continue
 
@@ -1623,7 +1622,8 @@ async def update_pengajuan(
           longitude_checkin=0.0,
           foto_checkin="no-foto",
           pengajuan=payload.tipe_pengajuan,
-          status_absen=payload.status,
+          status_absen="approved",
+          approval_source="manual",
           using_db=db,
         )
 
@@ -1633,10 +1633,46 @@ async def update_pengajuan(
           karyawan_id=payload.id_karyawan,
         )
         .using_db(db)
-        .update(status=payload.status)
+        .update(
+          status="approved",
+          alasan_penolakan=None,
+        )
       )
       if updated == 0:
         raise HTTPException(status_code=404, detail="Data pengajuan tidak ditemukan")
+
+    elif payload.status == "rejected":
+      updated = (
+        await PengajuanAbsen.filter(
+          id_pengajuan=payload.id_pengajuan,
+          karyawan_id=payload.id_karyawan,
+        )
+        .using_db(db)
+        .update(
+          status="rejected",
+          alasan_penolakan=payload.alasan_penolakan,
+        )
+      )
+      if updated == 0:
+        raise HTTPException(status_code=404, detail="Data pengajuan tidak ditemukan")
+
+      # Jika sebelumnya sudah terlanjur approved, bersihkan baris absensi yang digenerate otomatis
+      if before_pengajuan["status"] == "approved":
+        old_start = datetime.combine(before_pengajuan["tanggal_mulai"], time.min)
+        old_end = datetime.combine(
+          before_pengajuan["tanggal_akhir"] + timedelta(days=1), time.min
+        )
+        await (
+          Absensi.filter(
+            karyawan_id=payload.id_karyawan,
+            pengajuan=before_pengajuan["tipe_pengajuan"],
+            foto_checkin="no-foto",
+            tanggal_absen__gte=old_start,
+            tanggal_absen__lt=old_end,
+          )
+          .using_db(db)
+          .delete()
+        )
 
     else:
       updated = (
@@ -1645,7 +1681,10 @@ async def update_pengajuan(
           karyawan_id=payload.id_karyawan,
         )
         .using_db(db)
-        .update(status=payload.status)
+        .update(
+          status=payload.status,
+          alasan_penolakan=payload.alasan_penolakan,
+        )
       )
       if updated == 0:
         raise HTTPException(status_code=404, detail="Data pengajuan tidak ditemukan")
