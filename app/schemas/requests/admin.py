@@ -1,6 +1,6 @@
 from typing import Literal, Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class KaryawanCreateRequest(BaseModel):
@@ -49,7 +49,7 @@ class KonfigurasiUpdateRequest(BaseModel):
   toleransi_terlambat: int
   maks_hari_cuti: int
   face_auto_approve_enabled: bool = True
-  face_similarity_threshold: float = 0.60
+  face_similarity_threshold: float = Field(default=0.60, ge=0.30, le=0.95)
 
 
 class FaceDatasetReviewRequest(BaseModel):
