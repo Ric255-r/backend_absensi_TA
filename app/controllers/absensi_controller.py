@@ -392,10 +392,14 @@ async def store_check_out_attendance(
     if face_result["is_matched"]:
       new_status_absen = absensi.status_absen
       new_approval_source = absensi.approval_source
-    else:
-      # Jika wajah checkout tidak cocok, turunkan ke pending agar dicek admin
+    elif absensi.status_absen == "approved":
+      # Jika sebelumnya approved namun wajah checkout tidak cocok, turunkan ke pending agar dicek admin
       new_status_absen = "pending"
       new_approval_source = "manual"
+    else:
+      # Jangan menimpa status rejected atau pending yang sudah ada sebelumnya
+      new_status_absen = absensi.status_absen
+      new_approval_source = absensi.approval_source
   else:
     face_score_checkout = None
     face_status_checkout = "disabled"
