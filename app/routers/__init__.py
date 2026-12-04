@@ -6,6 +6,7 @@ from app.routers.admin_ws_router import router as admin_ws_router
 from app.routers.auth_router import router as auth_router
 from app.routers.face_router import router as face_router
 from app.routers.internal_router import router as internal_router
+from app.routers.pengajuan_router import router as pengajuan_router
 from app.routers.subscription_router import router as subscription_router
 from app.routers.user_router import router as user_router
 
@@ -18,3 +19,4 @@ api_router.include_router(admin_router)
 api_router.include_router(user_router)
 api_router.include_router(absensi_router)
 api_router.include_router(face_router)
+api_router.include_router(pengajuan_router)
