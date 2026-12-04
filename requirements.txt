@@ -14,3 +14,9 @@ starlette==0.37.2
 tortoise-orm==0.25.1
 aerich==0.8.2
 uvicorn==0.30.3
+insightface
+onnxruntime==1.18.1
+onnx==1.16.1
+ml_dtypes==0.4.0
+opencv-python<4.10
+opencv-python-headless<4.10
