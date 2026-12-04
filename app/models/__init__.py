@@ -6,6 +6,7 @@ from app.models.hari_libur import HariLibur
 from app.models.jadwal_kerja import JadwalKerja
 from app.models.jadwal_mingguan_karyawan import JadwalMingguanKaryawan
 from app.models.karyawan import Karyawan
+from app.models.karyawan_face_dataset import KaryawanFaceDataset
 from app.models.konfigurasi_aplikasi import KonfigurasiAplikasi
 from app.models.pengajuan_absen import PengajuanAbsen
 from app.models.subscription import Subscription
@@ -14,6 +15,7 @@ __all__ = [
   "Akun",
   "AuditLog",
   "Karyawan",
+  "KaryawanFaceDataset",
   "Departemen",
   "Absensi",
   "PengajuanAbsen",

@@ -17,6 +17,11 @@ class Absensi(AuditableModel):
   is_telat = fields.IntField(default=0)
   status_absen = fields.CharField(max_length=30, default="pending")
   alasan_penolakan = fields.TextField(null=True)
+  face_score_checkin = fields.FloatField(null=True)
+  face_score_checkout = fields.FloatField(null=True)
+  face_status_checkin = fields.CharField(max_length=30, null=True)
+  face_status_checkout = fields.CharField(max_length=30, null=True)
+  approval_source = fields.CharField(max_length=20, default="manual")
   id_karyawan = fields.CharField(max_length=20)
   karyawan = fields.ForeignKeyField(
     "models.Karyawan",
