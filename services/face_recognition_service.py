@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 
@@ -111,9 +112,9 @@ async def verify_employee_face(
       "message": "Dataset wajah belum terdaftar atau belum disetujui admin",
     }
 
-  # 2. Ekstrak embedding dari foto absensi yang baru dikirim
+  # 2. Ekstrak embedding dari foto absensi di thread terpisah agar tidak memblokir event loop
   try:
-    attendance_embedding = extract_single_face_embedding(image_bytes)
+    attendance_embedding = await asyncio.to_thread(extract_single_face_embedding, image_bytes)
   except ValueError as err:
     return {
       "is_matched": False,
