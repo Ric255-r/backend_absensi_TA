@@ -250,6 +250,26 @@ async def store_check_in_attendance(
   user: JwtAuthorizationCredentials,
 ) -> dict:
   now = datetime.now()
+  day_start, day_end = _day_bounds(now)
+
+  has_checkin = await Absensi.filter(
+    karyawan_id=user["id_karyawan"],
+    tanggal_absen__gte=day_start,
+    tanggal_absen__lt=day_end,
+    check_in__isnull=False,
+  ).exists()
+  if has_checkin:
+    raise HTTPException(status_code=403, detail=MESSAGE_ALREADY_CHECKIN)
+
+  in_pengajuan = await PengajuanAbsen.filter(
+    Q(karyawan_id=user["id_karyawan"])
+    & Q(tanggal_mulai__lte=now.date())
+    & Q(tanggal_akhir__gte=now.date())
+    & Q(status="approved")
+  ).exists()
+  if in_pengajuan:
+    raise HTTPException(status_code=403, detail=MESSAGE_ALREADY_CHECKIN)
+
   day_name_indo, db_now_time = await _get_db_day_and_time()
 
   config_rows = await KonfigurasiAplikasi.all().order_by("id_pengaturan").limit(1)
@@ -364,14 +384,17 @@ async def store_check_out_attendance(
   now = datetime.now()
   day_start, day_end = _day_bounds(now)
 
-  # 1. Cari data absensi hari ini (karyawan harus sudah check-in)
+  # 1. Cari data absensi hadir hari ini (karyawan harus sudah check-in)
   absensi = await Absensi.filter(
     tanggal_absen__gte=day_start,
     tanggal_absen__lt=day_end,
     karyawan_id=user["id_karyawan"],
+    pengajuan="hadir",
   ).first()
   if not absensi:
     raise HTTPException(status_code=404, detail=MESSAGE_NO_CHECKIN_FOR_CHECKOUT)
+  if absensi.check_out is not None:
+    raise HTTPException(status_code=403, detail=MESSAGE_ALREADY_CHECKOUT)
 
   # 2. Baca bytes foto checkout dan ambil konfigurasi face recognition
   photo_bytes = await photo.read()
