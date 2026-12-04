@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import uuid
@@ -12,12 +13,14 @@ from app.core.config import get_upload_dir
 from app.models.karyawan_face_dataset import KaryawanFaceDataset
 from services.face_recognition_service import (
   FACE_MODEL_NAME,
+  calculate_cosine_similarity,
   extract_single_face_embedding,
 )
 
 FACE_DATASET_DIR = str(get_upload_dir("face_dataset"))
 DEFAULT_POSE_LABELS = ["depan", "kiri", "kanan"]
 REQUIRED_PHOTO_COUNT = 3
+SAME_PERSON_REGISTRATION_THRESHOLD = 0.45
 
 
 def _remove_face_files(datasets: list[KaryawanFaceDataset]) -> None:
@@ -138,7 +141,7 @@ async def register_employee_face_dataset(
     image_bytes = await photo.read()
 
     try:
-      embedding = extract_single_face_embedding(image_bytes)
+      embedding = await asyncio.to_thread(extract_single_face_embedding, image_bytes)
     except ValueError as err:
       raise HTTPException(
         status_code=422,
@@ -151,9 +154,24 @@ async def register_employee_face_dataset(
         "pose_label": pose_label,
         "filename": filename,
         "image_bytes": image_bytes,
+        "embedding": embedding,
         "embedding_json": json.dumps(embedding),
       }
     )
+
+  # 4b. Pastikan foto ke-2 dan ke-3 adalah wajah orang yang sama dengan foto ke-1 (depan)
+  reference_embedding = prepared_items[0]["embedding"]
+  for index in range(1, len(prepared_items)):
+    item = prepared_items[index]
+    similarity = calculate_cosine_similarity(reference_embedding, item["embedding"])
+    if similarity < SAME_PERSON_REGISTRATION_THRESHOLD:
+      raise HTTPException(
+        status_code=422,
+        detail=(
+          f"Foto ke-{index + 1} ({item['pose_label']}) tidak cocok dengan foto pertama "
+          "(depan). Pastikan ketiga foto adalah wajah orang yang sama."
+        ),
+      )
 
   # 5. Simpan ketiga file foto ke folder storage/uploads/face_dataset
   os.makedirs(FACE_DATASET_DIR, exist_ok=True)
