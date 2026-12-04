@@ -1,3 +1,5 @@
+import asyncio
+
 from fastapi import FastAPI
 from fastapi import APIRouter
 from fastapi import Request
@@ -41,6 +43,22 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
 
 init_tortoise(app)
 app.include_router(api_router)
+
+
+async def _warmup_face_model() -> None:
+  try:
+    from services.face_recognition_service import get_face_analyzer
+
+    await asyncio.to_thread(get_face_analyzer)
+    app_logger.info("InsightFace model warmed up successfully")
+  except Exception as exc:
+    error_logger.warning("InsightFace warmup skipped: %s", exc)
+
+
+@app.on_event("startup")
+async def preload_face_model_on_startup() -> None:
+  if get_env_bool("PRELOAD_FACE_MODEL", default=True):
+    asyncio.create_task(_warmup_face_model())
 
 if get_env_bool("ENABLE_LEGACY_ROUTES", default=False):
   from api_legacy.admin.delete_data import app as legacy_delete_admin

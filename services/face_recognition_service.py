@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import threading
 
 import cv2
 import numpy as np
@@ -12,6 +13,7 @@ FACE_MODEL_NAME = os.getenv("INSIGHTFACE_MODEL_NAME", "buffalo_s")
 
 # Cache model di memori agar tidak perlu load ulang setiap ada request absensi
 _face_analyzer = None
+_face_analyzer_lock = threading.Lock()
 
 
 def get_face_analyzer():
@@ -20,15 +22,19 @@ def get_face_analyzer():
   if _face_analyzer is not None:
     return _face_analyzer
 
-  from insightface.app import FaceAnalysis
+  with _face_analyzer_lock:
+    if _face_analyzer is not None:
+      return _face_analyzer
 
-  analyzer = FaceAnalysis(
-    name=FACE_MODEL_NAME,
-    providers=["CPUExecutionProvider"],
-  )
-  analyzer.prepare(ctx_id=-1, det_size=(640, 640))
-  _face_analyzer = analyzer
-  return _face_analyzer
+    from insightface.app import FaceAnalysis
+
+    analyzer = FaceAnalysis(
+      name=FACE_MODEL_NAME,
+      providers=["CPUExecutionProvider"],
+    )
+    analyzer.prepare(ctx_id=-1, det_size=(640, 640))
+    _face_analyzer = analyzer
+    return _face_analyzer
 
 
 def decode_image_from_bytes(image_bytes: bytes) -> np.ndarray:
@@ -98,10 +104,11 @@ async def verify_employee_face(
   Mencocokkan foto absensi karyawan dengan dataset wajah yang sudah disetujui admin.
   Mengembalikan dict berisi status kecocokan, skor tertinggi, dan pesan.
   """
-  # 1. Ambil dataset wajah milik karyawan yang sudah disetujui (status = "approved")
+  # 1. Ambil dataset wajah milik karyawan yang sudah disetujui dan memakai model yang sama
   approved_datasets = await KaryawanFaceDataset.filter(
     karyawan_id=id_karyawan,
     status="approved",
+    model_name=FACE_MODEL_NAME,
   ).all()
 
   if not approved_datasets:
