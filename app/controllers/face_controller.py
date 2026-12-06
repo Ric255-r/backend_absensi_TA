@@ -101,11 +101,28 @@ async def register_employee_face_dataset(
   pose_labels: list[str] | None,
   user: JwtAuthorizationCredentials,
 ) -> dict:
+  # print("SUBJECT:", user.subject)
+  # print("ALL:", vars(user))  # menampilkan subject dan jti
+
   """
   Mendaftarkan 3 foto dataset wajah karyawan (depan, kiri, kanan).
   Setiap foto divalidasi mengandung tepat 1 wajah dan diekstrak embedding-nya.
   """
-  id_karyawan = user["id_karyawan"]
+  id_karyawan = (
+    user.get("id_karyawan") if isinstance(user, dict) else user["id_karyawan"]
+  )
+  if not id_karyawan:
+    raise HTTPException(
+      status_code=400,
+      detail="Akun Anda tidak terhubung dengan data karyawan (id_karyawan kosong).",
+    )
+
+  karyawan = await Karyawan.filter(id_karyawan=id_karyawan).first()
+  if not karyawan:
+    raise HTTPException(
+      status_code=404,
+      detail="Data karyawan tidak ditemukan.",
+    )
 
   # 1. Validasi jumlah foto wajib tepat 3
   if len(photos) != REQUIRED_PHOTO_COUNT:
@@ -228,14 +245,13 @@ async def get_all_face_datasets_for_admin(
   status_filter: str | None = None,
 ) -> list[dict]:
   """Mengambil daftar dataset wajah seluruh karyawan untuk halaman review admin."""
-  # 1. Query semua baris dataset wajah beserta relasi nama karyawan dan departemen
   query = KaryawanFaceDataset.all()
   if status_filter:
     query = query.filter(status=status_filter)
 
   rows = await query.order_by("-created_at", "id_face").values(
     "id_face",
-    "id_karyawan",
+    "karyawan_id",
     "foto_path",
     "pose_label",
     "model_name",
@@ -248,10 +264,9 @@ async def get_all_face_datasets_for_admin(
     "karyawan__departemen__nama_departemen",
   )
 
-  # 2. Kelompokkan per id_karyawan agar setiap karyawan tampil sebagai 1 kartu dengan 3 foto
   grouped: dict[str, dict] = {}
   for row in rows:
-    id_karyawan = row["id_karyawan"]
+    id_karyawan = row["karyawan_id"]
     if id_karyawan not in grouped:
       grouped[id_karyawan] = {
         "id_karyawan": id_karyawan,

@@ -1,6 +1,6 @@
 import os
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi_jwt import JwtAuthorizationCredentials
 
@@ -30,11 +30,17 @@ async def get_my_face_status(
 
 @router.post("/register")
 async def register_my_face_dataset(
+  request: Request,
   photos: list[UploadFile] = File(...),
-  pose_labels: list[str] | None = Form(None),
   user: JwtAuthorizationCredentials = Depends(require_active_subscription),
 ):
   try:
+    form = await request.form()
+    raw_labels = [
+      str(item) for item in form.getlist("pose_labels") if str(item).strip()
+    ]
+    pose_labels = raw_labels if raw_labels else None
+
     return await face_controller.register_employee_face_dataset(
       photos=photos,
       pose_labels=pose_labels,

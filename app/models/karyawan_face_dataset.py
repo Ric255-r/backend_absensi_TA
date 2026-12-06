@@ -4,7 +4,6 @@ from app.core.audit import AuditableModel
 
 class KaryawanFaceDataset(AuditableModel):
   id_face = fields.IntField(pk=True)
-  id_karyawan = fields.CharField(max_length=20)
   karyawan = fields.ForeignKeyField(
     "models.Karyawan",
     related_name="face_datasets",
