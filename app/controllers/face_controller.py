@@ -10,6 +10,7 @@ from tortoise.transactions import in_transaction
 
 from app.core.audit import get_actor_payload, log_audit
 from app.core.config import get_upload_dir
+from app.models.karyawan import Karyawan
 from app.models.karyawan_face_dataset import KaryawanFaceDataset
 from services.face_recognition_service import (
   FACE_MODEL_NAME,
@@ -40,9 +41,7 @@ async def get_employee_face_status(user: JwtAuthorizationCredentials) -> dict:
 
   # 1. Ambil seluruh baris dataset milik karyawan
   datasets = (
-    await KaryawanFaceDataset.filter(karyawan_id=id_karyawan)
-    .order_by("id_face")
-    .all()
+    await KaryawanFaceDataset.filter(karyawan_id=id_karyawan).order_by("id_face").all()
   )
 
   # 2. Jika belum ada data sama sekali, beri tahu mobile untuk menampilkan reminder
@@ -132,7 +131,11 @@ async def register_employee_face_dataset(
     )
 
   # 3. Siapkan label pose untuk masing-masing foto
-  labels = pose_labels if pose_labels and len(pose_labels) == REQUIRED_PHOTO_COUNT else DEFAULT_POSE_LABELS
+  labels = (
+    pose_labels
+    if pose_labels and len(pose_labels) == REQUIRED_PHOTO_COUNT
+    else DEFAULT_POSE_LABELS
+  )
 
   # 4. Ekstrak embedding untuk ketiga foto sebelum menulis file dan database
   prepared_items: list[dict] = []
@@ -173,18 +176,35 @@ async def register_employee_face_dataset(
         ),
       )
 
-  # 5. Simpan ketiga file foto ke folder storage/uploads/face_dataset
-  os.makedirs(FACE_DATASET_DIR, exist_ok=True)
-  for item in prepared_items:
-    dest_path = os.path.join(FACE_DATASET_DIR, item["filename"])
-    with open(dest_path, "wb") as file_obj:
-      file_obj.write(item["image_bytes"])
-
-  # 6. Hapus dataset lama (jika status sebelumnya rejected) dan simpan 3 data baru
-  _remove_face_files(existing_datasets)
-
+  # 5. Kunci baris karyawan, re-cek status, lalu tulis file & DB secara aman dari race condition
   async with in_transaction() as db:
-    if existing_datasets:
+    await (
+      Karyawan.filter(id_karyawan=id_karyawan).select_for_update().using_db(db).first()
+    )
+    latest_datasets = (
+      await KaryawanFaceDataset.filter(karyawan_id=id_karyawan).using_db(db).all()
+    )
+    latest_statuses = {item.status for item in latest_datasets}
+    if "approved" in latest_statuses:
+      raise HTTPException(
+        status_code=400,
+        detail="Dataset wajah sudah disetujui. Hubungi admin jika ingin reset dataset.",
+      )
+    if "pending" in latest_statuses:
+      raise HTTPException(
+        status_code=400,
+        detail="Dataset wajah Anda sedang menunggu persetujuan admin.",
+      )
+
+    os.makedirs(FACE_DATASET_DIR, exist_ok=True)
+    for item in prepared_items:
+      dest_path = os.path.join(FACE_DATASET_DIR, item["filename"])
+      with open(dest_path, "wb") as file_obj:
+        file_obj.write(item["image_bytes"])
+
+    _remove_face_files(latest_datasets)
+
+    if latest_datasets:
       await KaryawanFaceDataset.filter(karyawan_id=id_karyawan).using_db(db).delete()
 
     for item in prepared_items:
@@ -204,7 +224,9 @@ async def register_employee_face_dataset(
   }
 
 
-async def get_all_face_datasets_for_admin(status_filter: str | None = None) -> list[dict]:
+async def get_all_face_datasets_for_admin(
+  status_filter: str | None = None,
+) -> list[dict]:
   """Mengambil daftar dataset wajah seluruh karyawan untuk halaman review admin."""
   # 1. Query semua baris dataset wajah beserta relasi nama karyawan dan departemen
   query = KaryawanFaceDataset.all()
@@ -264,7 +286,9 @@ async def review_employee_face_dataset(
   """Menyetujui (approve) atau menolak (reject) dataset wajah milik seorang karyawan."""
   # 1. Validasi status dan alasan penolakan
   if status not in ("approved", "rejected"):
-    raise HTTPException(status_code=400, detail="Status harus 'approved' atau 'rejected'")
+    raise HTTPException(
+      status_code=400, detail="Status harus 'approved' atau 'rejected'"
+    )
 
   if status == "rejected" and not (alasan_penolakan or "").strip():
     raise HTTPException(
@@ -275,20 +299,28 @@ async def review_employee_face_dataset(
   # 2. Pastikan dataset wajah karyawan tersedia
   datasets = await KaryawanFaceDataset.filter(karyawan_id=id_karyawan).all()
   if not datasets:
-    raise HTTPException(status_code=404, detail="Dataset wajah karyawan tidak ditemukan")
+    raise HTTPException(
+      status_code=404, detail="Dataset wajah karyawan tidak ditemukan"
+    )
 
   # 3. Update status seluruh foto dataset karyawan dalam satu transaksi
   actor_payload = get_actor_payload(actor)
   reviewer_username = actor_payload.get("username")
   now = datetime.now()
-  clean_reason = alasan_penolakan.strip() if status == "rejected" and alasan_penolakan else None
+  clean_reason = (
+    alasan_penolakan.strip() if status == "rejected" and alasan_penolakan else None
+  )
 
   async with in_transaction() as db:
-    await KaryawanFaceDataset.filter(karyawan_id=id_karyawan).using_db(db).update(
-      status=status,
-      alasan_penolakan=clean_reason,
-      reviewed_by=reviewer_username,
-      reviewed_at=now,
+    await (
+      KaryawanFaceDataset.filter(karyawan_id=id_karyawan)
+      .using_db(db)
+      .update(
+        status=status,
+        alasan_penolakan=clean_reason,
+        reviewed_by=reviewer_username,
+        reviewed_at=now,
+      )
     )
 
   # 4. Catat ke audit log admin
@@ -318,7 +350,9 @@ async def delete_employee_face_dataset(
   # 1. Ambil dataset milik karyawan
   datasets = await KaryawanFaceDataset.filter(karyawan_id=id_karyawan).all()
   if not datasets:
-    raise HTTPException(status_code=404, detail="Dataset wajah karyawan tidak ditemukan")
+    raise HTTPException(
+      status_code=404, detail="Dataset wajah karyawan tidak ditemukan"
+    )
 
   # 2. Hapus file fisik dan baris database
   _remove_face_files(datasets)
