@@ -1485,17 +1485,26 @@ async def update_status_absensi(
       )
       logger.info(log_message)
 
-      for ws_con in admin_to_user_conn:
-        await ws_con.send_text(
-          json.dumps(
-            {
-              "id_karyawan": item["id_karyawan"],
-              "status": item["status_absen"],
-              "message": f"Absen Anda di{item['status_absen']}",
-            }
+      for ws_con in list(admin_to_user_conn):
+        try:
+          await ws_con.send_text(
+            json.dumps(
+              {
+                "id_karyawan": item["id_karyawan"],
+                "status": item["status_absen"],
+                "message": f"Absen Anda di{item['status_absen']}",
+              }
+            )
           )
-        )
+        except Exception:
+          if ws_con in admin_to_user_conn:
+            admin_to_user_conn.remove(ws_con)
   else:
+    if not payload.id_absensi or not payload.id_karyawan or not payload.status_absen:
+      raise HTTPException(
+        status_code=422,
+        detail="id_absensi, id_karyawan, dan status_absen wajib diisi",
+      )
     absensi = await Absensi.filter(
       id_absensi=payload.id_absensi,
       karyawan_id=payload.id_karyawan,
@@ -1523,16 +1532,20 @@ async def update_status_absensi(
       f"menjadi [{payload.status_absen}]"
     )
     logger.info(log_message)
-    for ws_con in admin_to_user_conn:
-      await ws_con.send_text(
-        json.dumps(
-          {
-            "id_karyawan": payload.id_karyawan,
-            "status": payload.status_absen,
-            "message": f"Absen Anda di{payload.status_absen}",
-          }
+    for ws_con in list(admin_to_user_conn):
+      try:
+        await ws_con.send_text(
+          json.dumps(
+            {
+              "id_karyawan": payload.id_karyawan,
+              "status": payload.status_absen,
+              "message": f"Absen Anda di{payload.status_absen}",
+            }
+          )
         )
-      )
+      except Exception:
+        if ws_con in admin_to_user_conn:
+          admin_to_user_conn.remove(ws_con)
 
   return {"status": "ok", "message": "Sukses Update Status Absensi"}
 
@@ -1634,6 +1647,9 @@ async def update_pengajuan(
         )
         .using_db(db)
         .update(
+          tipe_pengajuan=payload.tipe_pengajuan,
+          tanggal_mulai=start_d,
+          tanggal_akhir=end_d,
           status="approved",
           alasan_penolakan=None,
         )
@@ -1657,6 +1673,7 @@ async def update_pengajuan(
         raise HTTPException(status_code=404, detail="Data pengajuan tidak ditemukan")
 
       # Jika sebelumnya sudah terlanjur approved, bersihkan baris absensi yang digenerate otomatis
+      # maupun baris check-in yang sempat tertimpa tipe pengajuan
       if before_pengajuan["status"] == "approved":
         old_start = datetime.combine(before_pengajuan["tanggal_mulai"], time.min)
         old_end = datetime.combine(
@@ -1672,6 +1689,21 @@ async def update_pengajuan(
           )
           .using_db(db)
           .delete()
+        )
+        await (
+          Absensi.filter(
+            karyawan_id=payload.id_karyawan,
+            pengajuan=before_pengajuan["tipe_pengajuan"],
+            tanggal_absen__gte=old_start,
+            tanggal_absen__lt=old_end,
+          )
+          .exclude(foto_checkin="no-foto")
+          .using_db(db)
+          .update(
+            pengajuan="hadir",
+            status_absen="pending",
+            approval_source="manual",
+          )
         )
 
     else:
@@ -1719,16 +1751,20 @@ async def update_pengajuan(
   )
   logger.info(log_message)
 
-  for ws_con in admin_to_user_conn:
-    await ws_con.send_text(
-      json.dumps(
-        {
-          "id_karyawan": payload.id_karyawan,
-          "status": payload.status,
-          "message": f"Pengajuan Anda telah di-{payload.status}",
-        }
+  for ws_con in list(admin_to_user_conn):
+    try:
+      await ws_con.send_text(
+        json.dumps(
+          {
+            "id_karyawan": payload.id_karyawan,
+            "status": payload.status,
+            "message": f"Pengajuan Anda telah di-{payload.status}",
+          }
+        )
       )
-    )
+    except Exception:
+      if ws_con in admin_to_user_conn:
+        admin_to_user_conn.remove(ws_con)
 
   return {"status": "ok", "message": "Sukses Update Pengajuan"}
 
