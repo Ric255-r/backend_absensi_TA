@@ -127,10 +127,8 @@ class AuditableModel(Model):
     await super().save(*args, **kwargs)
 
     action = get_current_audit_action()
-    if action is None and not is_existing:
-      return
     if action is None:
-      action = "edit"
+      action = "edit" if is_existing else "create"
 
     new_pk = getattr(self, pk_attr, None)
     after_items = await self.__class__.filter(**{pk_attr: new_pk}).limit(1).values()
