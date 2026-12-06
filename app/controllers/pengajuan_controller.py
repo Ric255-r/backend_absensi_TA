@@ -17,7 +17,7 @@ from app.models import (
   KonfigurasiAplikasi,
   PengajuanAbsen,
 )
-from app.realtime.absensi_ws import absensi_connections
+from app.realtime.absensi_ws import absensi_connections, broadcast_json
 
 FOTO_TIDAK_HADIR = str(get_upload_dir("attendance", "tidak_hadir"))
 LEGACY_FOTO_TIDAK_HADIR = str(BASE_DIR / "api_legacy" / "images" / "tidak_hadir")
@@ -117,9 +117,10 @@ async def get_pengajuan_list(
 async def get_cuti_summary_for_employee(
   id_karyawan: str,
   tahan_pending: bool = True,
+  year: int | None = None,
 ) -> dict:
-  """Menghitung kuota cuti tahun berjalan (mengecualikan hari Minggu & hari libur)."""
-  tahun_ini = date.today().year
+  """Menghitung kuota cuti tahun tertentu (mengecualikan hari Minggu & hari libur)."""
+  tahun_ini = year or date.today().year
   start_tahun_ini = date(tahun_ini, 1, 1)
   end_tahun_ini = date(tahun_ini, 12, 31)
 
@@ -128,12 +129,19 @@ async def get_cuti_summary_for_employee(
   config = config_rows[0] if config_rows else None
   maks_hari_cuti = config.maks_hari_cuti if config else 12
 
-  # 2. Ambil daftar hari libur di tahun berjalan
+  # 2. Ambil daftar hari libur & cuti bersama di tahun berjalan
   holiday_rows = await HariLibur.filter(
     tanggal__gte=start_tahun_ini,
     tanggal__lte=end_tahun_ini,
-  ).values_list("tanggal", flat=True)
-  holiday_dates = set(holiday_rows)
+  ).values("tanggal", "tipe")
+  holiday_dates = {row["tanggal"] for row in holiday_rows}
+  potongan_cuti_bersama = sum(
+    1
+    for row in holiday_rows
+    if row["tipe"] == "cuti_bersama" and row["tanggal"].weekday() != 6
+  )
+  jatah_awal = maks_hari_cuti
+  kuota_efektif = max(0, jatah_awal - potongan_cuti_bersama)
 
   # 3. Ambil semua pengajuan cuti yang approved/pending dan tumpang tindih dengan tahun ini
   pengajuan_rows = await PengajuanAbsen.filter(
@@ -157,12 +165,15 @@ async def get_cuti_summary_for_employee(
     elif item["status"] == "pending":
       hari_pending += jumlah_hari
 
-  sisa_tanpa_pending = max(0, maks_hari_cuti - hari_approved)
+  sisa_tanpa_pending = max(0, kuota_efektif - hari_approved)
   total_terpakai = hari_approved + (hari_pending if tahan_pending else 0)
-  sisa_dengan_pending = max(0, maks_hari_cuti - total_terpakai)
+  sisa_dengan_pending = max(0, kuota_efektif - total_terpakai)
 
   return {
     "maks_hari_cuti": maks_hari_cuti,
+    "jatah_awal": jatah_awal,
+    "potongan_cuti_bersama": potongan_cuti_bersama,
+    "kuota_efektif": kuota_efektif,
     "hari_approved": hari_approved,
     "hari_pending": hari_pending,
     "sisa_tanpa_pending": sisa_tanpa_pending,
@@ -179,9 +190,14 @@ async def store_pengajuan_tidakhadir(
   id_karyawan = user["id_karyawan"]
 
   # 1. Validasi field dasar wajib
-  tipe_pengajuan = (form_data.get("tipe_pengajuan") or "").strip()
+  tipe_pengajuan = (form_data.get("tipe_pengajuan") or "").strip().lower()
   if not tipe_pengajuan:
     raise HTTPException(status_code=400, detail="tipe_pengajuan wajib diisi")
+  if tipe_pengajuan not in {"sakit", "izin", "cuti"}:
+    raise HTTPException(
+      status_code=400,
+      detail="tipe_pengajuan tidak valid. Gunakan: sakit, izin, atau cuti.",
+    )
 
   tanggal_mulai_str = str(form_data.get("tanggal_mulai") or "").strip()
   tanggal_akhir_str = str(form_data.get("tanggal_akhir") or "").strip()
@@ -200,15 +216,13 @@ async def store_pengajuan_tidakhadir(
       detail="Tanggal akhir tidak boleh sebelum tanggal mulai.",
     )
 
-  # 2. Validasi kuota cuti tahunan jika pengajuan termasuk cuti/liburan
+  # 2. Validasi kuota cuti tahunan untuk seluruh tahun pada rentang pengajuan
   if tipe_pengajuan in TIPE_CUTI:
-    tahun_ini = date.today().year
-    start_tahun_ini = date(tahun_ini, 1, 1)
-    end_tahun_ini = date(tahun_ini, 12, 31)
-
-    if tanggal_mulai <= end_tahun_ini and tanggal_akhir >= start_tahun_ini:
-      overlap_start = max(tanggal_mulai, start_tahun_ini)
-      overlap_end = min(tanggal_akhir, end_tahun_ini)
+    for target_year in range(tanggal_mulai.year, tanggal_akhir.year + 1):
+      start_tahun = date(target_year, 1, 1)
+      end_tahun = date(target_year, 12, 31)
+      overlap_start = max(tanggal_mulai, start_tahun)
+      overlap_end = min(tanggal_akhir, end_tahun)
 
       holiday_rows = await HariLibur.filter(
         tanggal__gte=overlap_start,
@@ -217,13 +231,17 @@ async def store_pengajuan_tidakhadir(
       hari_diajukan = _count_working_days(overlap_start, overlap_end, set(holiday_rows))
 
       if hari_diajukan > 0:
-        ringkasan = await get_cuti_summary_for_employee(id_karyawan, tahan_pending=True)
+        ringkasan = await get_cuti_summary_for_employee(
+          id_karyawan,
+          tahan_pending=True,
+          year=target_year,
+        )
         sisa_kuota = ringkasan["sisa_dengan_pending"]
         if hari_diajukan > sisa_kuota:
           raise HTTPException(
             status_code=400,
             detail=(
-              f"Pengajuan {hari_diajukan} hari (di tahun ini) "
+              f"Pengajuan {hari_diajukan} hari pada tahun {target_year} "
               f"melebihi sisa kuota {sisa_kuota} hari."
             ),
           )
@@ -262,8 +280,25 @@ async def store_pengajuan_tidakhadir(
 
   keterangan = str(form_data.get("keterangan") or "")
 
-  # 5. Simpan pengajuan (upsert berdasarkan id_karyawan + tanggal_mulai) & override absen jika perlu
+  # 5. Tolak jika bertumpukan dengan pengajuan approved/pending, lalu simpan pengajuan baru
   async with in_transaction() as db:
+    overlapping_pengajuan = await PengajuanAbsen.filter(
+      karyawan_id=id_karyawan,
+      status__in=["approved", "pending"],
+      tanggal_mulai__lte=tanggal_akhir,
+      tanggal_akhir__gte=tanggal_mulai,
+    ).select_for_update().using_db(db).first()
+
+    if overlapping_pengajuan:
+      raise HTTPException(
+        status_code=409,
+        detail=(
+          f"Sudah ada pengajuan ({overlapping_pengajuan.status}) pada rentang "
+          f"{overlapping_pengajuan.tanggal_mulai.isoformat()} s/d "
+          f"{overlapping_pengajuan.tanggal_akhir.isoformat()}."
+        ),
+      )
+
     if existing_absen_today and is_confirmed:
       await Absensi.filter(id_absensi=existing_absen_today.id_absensi).using_db(db).update(
         pengajuan=tipe_pengajuan,
@@ -271,35 +306,18 @@ async def store_pengajuan_tidakhadir(
         approval_source="manual",
       )
 
-    existing_pengajuan = await PengajuanAbsen.filter(
+    created = await PengajuanAbsen.create(
       karyawan_id=id_karyawan,
+      tipe_pengajuan=tipe_pengajuan,
       tanggal_mulai=tanggal_mulai,
-    ).using_db(db).first()
-
-    if existing_pengajuan:
-      existing_pengajuan.tipe_pengajuan = tipe_pengajuan
-      existing_pengajuan.tanggal_akhir = tanggal_akhir
-      if filename:
-        existing_pengajuan.foto_lampiran = filename
-      existing_pengajuan.keterangan = keterangan
-      existing_pengajuan.status = "pending"
-      existing_pengajuan.alasan_penolakan = None
-      await existing_pengajuan.save(using_db=db)
-      pengajuan_id = existing_pengajuan.id_pengajuan
-      saved_lampiran = existing_pengajuan.foto_lampiran or ""
-    else:
-      created = await PengajuanAbsen.create(
-        karyawan_id=id_karyawan,
-        tipe_pengajuan=tipe_pengajuan,
-        tanggal_mulai=tanggal_mulai,
-        tanggal_akhir=tanggal_akhir,
-        foto_lampiran=filename,
-        keterangan=keterangan,
-        status="pending",
-        using_db=db,
-      )
-      pengajuan_id = created.id_pengajuan
-      saved_lampiran = filename
+      tanggal_akhir=tanggal_akhir,
+      foto_lampiran=filename,
+      keterangan=keterangan,
+      status="pending",
+      using_db=db,
+    )
+    pengajuan_id = created.id_pengajuan
+    saved_lampiran = filename
 
   # 6. Kirim notifikasi WebSocket ke dashboard admin
   karyawan_row = await Karyawan.filter(id_karyawan=id_karyawan).limit(1).values("nama_karyawan")
@@ -322,10 +340,6 @@ async def store_pengajuan_tidakhadir(
       },
     }
   )
-  for ws_con in absensi_connections:
-    try:
-      await ws_con.send_text(ws_payload)
-    except Exception:
-      pass
+  await broadcast_json(absensi_connections, ws_payload)
 
   return {"Sukses": "Pengajuan di Minta"}
