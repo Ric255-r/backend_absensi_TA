@@ -75,10 +75,10 @@ class HariLiburUpdateRequest(BaseModel):
 
 
 class UpdateStatusAbsensiRequest(BaseModel):
-  status_absen: str
+  status_absen: str | None = None
   alasan_penolakan: str | None = None
-  id_karyawan: str
-  id_absensi: int
+  id_karyawan: str | None = None
+  id_absensi: int | None = None
   updated_bulk_data: list[dict] | None = None
 
 
