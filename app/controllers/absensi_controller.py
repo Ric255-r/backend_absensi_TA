@@ -3,6 +3,13 @@ import os
 import shutil
 import uuid
 from datetime import datetime, timedelta, time
+from zoneinfo import ZoneInfo
+
+JAKARTA_TZ = ZoneInfo("Asia/Jakarta")
+
+
+def _now_jakarta() -> datetime:
+  return datetime.now(JAKARTA_TZ).replace(tzinfo=None)
 
 from fastapi import BackgroundTasks, HTTPException, UploadFile
 from fastapi_jwt import JwtAuthorizationCredentials
@@ -21,7 +28,7 @@ from app.models import (
   KonfigurasiAplikasi,
 )
 from app.models.pengajuan_absen import PengajuanAbsen
-from app.realtime.absensi_ws import absensi_connections
+from app.realtime.absensi_ws import absensi_connections, broadcast_json
 from app.schemas.requests.absensi import CheckInRequest, CheckOutRequest
 from services.face_recognition_service import verify_employee_face
 from utils.fn_log_users import logger as logger_user
@@ -92,7 +99,7 @@ async def get_attendance_data(
 
   # Legacy behavior: tanpa month & year -> kembalikan 1 data absensi hari ini (dict)
   if not month and not year:
-    day_start, day_end = _day_bounds(datetime.now())
+    day_start, day_end = _day_bounds(_now_jakarta())
     items = await Absensi.filter(
       karyawan_id=user["id_karyawan"],
       tanggal_absen__gte=day_start,
@@ -120,6 +127,7 @@ async def get_attendance_data(
 
     pengajuan_match = await PengajuanAbsen.filter(
       karyawan_id=user["id_karyawan"],
+      status="approved",
       tanggal_mulai__lte=tgl_absen,
       tanggal_akhir__gte=tgl_absen,
     ).limit(1).values("keterangan", "foto_lampiran")
@@ -138,7 +146,7 @@ async def get_attendance_data(
 async def validate_check_in_attendance(
   user: JwtAuthorizationCredentials,
 ) -> dict:
-  now = datetime.now()
+  now = _now_jakarta()
   day_start, day_end = _day_bounds(now)
   has_checkin = await Absensi.filter(
     karyawan_id=user["id_karyawan"],
@@ -170,8 +178,16 @@ async def validate_check_in_attendance(
 async def validate_check_out_attendance(
   user: JwtAuthorizationCredentials,
 ) -> dict:
-  now = datetime.now()
+  now = _now_jakarta()
   day_start, day_end = _day_bounds(now)
+  has_checkin = await Absensi.filter(
+    karyawan_id=user["id_karyawan"],
+    tanggal_absen__gte=day_start,
+    tanggal_absen__lt=day_end,
+    pengajuan="hadir",
+    check_in__isnull=False,
+  ).exists()
+
   has_check_out = await Absensi.filter(
     karyawan_id=user["id_karyawan"],
     tanggal_absen__gte=day_start,
@@ -192,22 +208,18 @@ async def validate_check_out_attendance(
       detail=MESSAGE_ALREADY_CHECKOUT,
     )
 
+  if not has_checkin:
+    raise HTTPException(
+      status_code=404,
+      detail=MESSAGE_NO_CHECKIN_FOR_CHECKOUT,
+    )
+
   return {"status": STATUS_OK, "message": MESSAGE_NO_CHECKOUT}
 
 
 async def _get_db_day_and_time() -> tuple[str, time]:
-  conn = Tortoise.get_connection("default")
-  await conn.execute_query("SET @@lc_time_names = 'id_ID';")
-
-  day_rows = await conn.execute_query_dict("SELECT DAYNAME(DATE(NOW())) AS hari_ini;")
-  if not day_rows:
-    raise HTTPException(status_code=500, detail="Gagal mengambil hari dari database")
-
-  time_rows = await conn.execute_query_dict("SELECT TIME(NOW()) AS jam_skrg;")
-  if not time_rows:
-    raise HTTPException(status_code=500, detail="Gagal mengambil waktu dari database")
-
-  return day_rows[0]["hari_ini"], _normalize_db_time(time_rows[0]["jam_skrg"])
+  now_jkt = _now_jakarta()
+  return _day_to_indo(now_jkt.strftime("%A")), now_jkt.time()
 
 
 async def _get_shift_start_time_for_employee(
@@ -249,7 +261,7 @@ async def store_check_in_attendance(
   background_task: BackgroundTasks,
   user: JwtAuthorizationCredentials,
 ) -> dict:
-  now = datetime.now()
+  now = _now_jakarta()
   day_start, day_end = _day_bounds(now)
 
   has_checkin = await Absensi.filter(
@@ -325,6 +337,16 @@ async def store_check_in_attendance(
   os.makedirs(FOTO_CHECKIN, exist_ok=True)
 
   async with in_transaction() as db:
+    await Karyawan.filter(id_karyawan=user["id_karyawan"]).select_for_update().using_db(db).first()
+    already_checked_in = await Absensi.filter(
+      karyawan_id=user["id_karyawan"],
+      tanggal_absen__gte=day_start,
+      tanggal_absen__lt=day_end,
+      check_in__isnull=False,
+    ).using_db(db).exists()
+    if already_checked_in:
+      raise HTTPException(status_code=403, detail=MESSAGE_ALREADY_CHECKIN)
+
     await Absensi.create(
       karyawan_id=user["id_karyawan"],
       tanggal_absen=now,
@@ -347,20 +369,15 @@ async def store_check_in_attendance(
   data_karyawan = data_karyawan_rows[0] if data_karyawan_rows else None
 
   if data_karyawan:
-    for ws_con in absensi_connections:
-      try:
-        await ws_con.send_text(
-          json.dumps(
-            {
-              "message": f"Check in baru dari {data_karyawan['nama_karyawan']}",
-              "status_absen": status_absen,
-              "approval_source": approval_source,
-              "data": serialize_data(data_karyawan),
-            }
-          )
-        )
-      except Exception:
-        pass
+    await broadcast_json(
+      absensi_connections,
+      {
+        "message": f"Check in baru dari {data_karyawan['nama_karyawan']}",
+        "status_absen": status_absen,
+        "approval_source": approval_source,
+        "data": serialize_data(data_karyawan),
+      },
+    )
 
   # 4. Simpan file foto ke storage di background
   background_task.add_task(save_bytes_to_file, photo_bytes, file_location)
@@ -381,7 +398,7 @@ async def store_check_out_attendance(
   background_task: BackgroundTasks,
   user: JwtAuthorizationCredentials,
 ) -> dict:
-  now = datetime.now()
+  now = _now_jakarta()
   day_start, day_end = _day_bounds(now)
 
   # 1. Cari data absensi hadir hari ini (karyawan harus sudah check-in)
@@ -435,6 +452,13 @@ async def store_check_out_attendance(
   os.makedirs(FOTO_CHECKOUT, exist_ok=True)
 
   async with in_transaction() as db:
+    locked_absensi = await Absensi.filter(
+      id_absensi=absensi.id_absensi,
+      check_out__isnull=True,
+    ).select_for_update().using_db(db).first()
+    if not locked_absensi:
+      raise HTTPException(status_code=403, detail=MESSAGE_ALREADY_CHECKOUT)
+
     await Absensi.filter(id_absensi=absensi.id_absensi).using_db(db).update(
       check_out=now,
       latitude_checkout=payload.latitude_checkout,
@@ -452,20 +476,15 @@ async def store_check_out_attendance(
   data_karyawan = data_karyawan_rows[0] if data_karyawan_rows else None
 
   if data_karyawan:
-    for ws_con in absensi_connections:
-      try:
-        await ws_con.send_text(
-          json.dumps(
-            {
-              "message": f"Absen checkout baru dari {data_karyawan['nama_karyawan']}",
-              "status_absen": new_status_absen,
-              "approval_source": new_approval_source,
-              "data": serialize_data(data_karyawan),
-            }
-          )
-        )
-      except Exception:
-        pass
+    await broadcast_json(
+      absensi_connections,
+      {
+        "message": f"Absen checkout baru dari {data_karyawan['nama_karyawan']}",
+        "status_absen": new_status_absen,
+        "approval_source": new_approval_source,
+        "data": serialize_data(data_karyawan),
+      },
+    )
 
   # 5. Simpan file foto checkout di background
   background_task.add_task(save_bytes_to_file, photo_bytes, file_location)
