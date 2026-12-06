@@ -60,6 +60,11 @@ router = APIRouter(
 async def regis_karyawan(payload: KaryawanCreateRequest):
   try:
     return await admin_controller.regis_karyawan(payload)
+  except HTTPException as e:
+    return JSONResponse(
+      content={"status": "error", "message": e.detail},
+      status_code=e.status_code,
+    )
   except Exception as e:
     return JSONResponse(
       content={"status": "error", "message": str(e)},
@@ -87,6 +92,11 @@ async def regis_akun(payload: AkunCreateRequest):
 async def regis_departemen(payload: DepartemenCreateRequest):
   try:
     return await admin_controller.regis_departemen(payload)
+  except HTTPException as e:
+    return JSONResponse(
+      content={"status": "error", "message": e.detail},
+      status_code=e.status_code,
+    )
   except Exception as e:
     return JSONResponse(
       content={"status": "error", "message": str(e)},
@@ -110,9 +120,10 @@ async def regis_hari_libur(payload: HariLiburCreateRequest):
 @router.get("/get_absensi", response_model=list[DashboardAbsensiItemResponse])
 async def get_absensi(
   tanggal_absen: str | None = Query(None),
+  tgl: str | None = Query(None),
 ):
   try:
-    return await admin_controller.get_absensi(tanggal_absen)
+    return await admin_controller.get_absensi(tanggal_absen or tgl)
   except HTTPException as e:
     return JSONResponse(
       content={"status": "error", "message": e.detail},
@@ -430,10 +441,13 @@ async def unbind_device(
 @router.put("/update_status_absensi", response_model=APIMessage)
 async def update_status_absensi(
   payload: UpdateStatusAbsensiRequest,
+  is_bulk: bool = Query(False),
   user: JwtAuthorizationCredentials = Depends(verify_jwt_admin),
 ):
   try:
-    return await admin_controller.update_status_absensi(payload, actor=user)
+    return await admin_controller.update_status_absensi(
+      payload, actor=user, is_bulk=is_bulk
+    )
   except HTTPException as e:
     return JSONResponse(
       content={"status": "error", "message": e.detail},

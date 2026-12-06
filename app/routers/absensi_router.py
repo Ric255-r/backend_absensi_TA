@@ -34,6 +34,8 @@ def get_foto_checkin(filename: str):
   if safe_filename != filename:
     raise HTTPException(status_code=400, detail="Nama file tidak valid")
   img_path = os.path.join(FOTO_CHECKIN, safe_filename)
+  if not os.path.isfile(img_path):
+    raise HTTPException(status_code=404, detail="Foto check-in tidak ditemukan")
   return FileResponse(img_path, media_type=MEDIA_TYPE_PNG)
 
 @router.get("/foto_checkout/{filename}")
@@ -42,6 +44,8 @@ def get_foto_checkout(filename: str):
   if safe_filename != filename:
     raise HTTPException(status_code=400, detail="Nama file tidak valid")
   img_path = os.path.join(FOTO_CHECKOUT, safe_filename)
+  if not os.path.isfile(img_path):
+    raise HTTPException(status_code=404, detail="Foto check-out tidak ditemukan")
   return FileResponse(img_path, media_type=MEDIA_TYPE_PNG)
 
 @router.get("/my_absen")
