@@ -1,6 +1,4 @@
-﻿import json
-import os
-import shutil
+﻿import os
 import uuid
 from datetime import datetime, timedelta, time
 from zoneinfo import ZoneInfo
@@ -13,7 +11,6 @@ def _now_jakarta() -> datetime:
 
 from fastapi import BackgroundTasks, HTTPException, UploadFile
 from fastapi_jwt import JwtAuthorizationCredentials
-from tortoise import Tortoise
 from tortoise.expressions import Q
 from tortoise.transactions import in_transaction
 
@@ -28,6 +25,7 @@ from app.models import (
   KonfigurasiAplikasi,
 )
 from app.models.pengajuan_absen import PengajuanAbsen
+from app.models.pengajuan_lembur import PengajuanLembur
 from app.realtime.absensi_ws import absensi_connections, broadcast_json
 from app.schemas.requests.absensi import CheckInRequest, CheckOutRequest
 from services.face_recognition_service import verify_employee_face
@@ -41,7 +39,6 @@ MESSAGE_ALREADY_CHECKOUT = "Anda Sudah CheckOut"
 MESSAGE_NO_CHECKIN = "Belum Ada Checkin"
 MESSAGE_NO_CHECKOUT = "Belum Ada Checkout"
 MESSAGE_NO_CHECKIN_FOR_CHECKOUT = "Belum Ada Checkin"
-MESSAGE_HOLIDAY = "Hari ini adalah hari libur. Checkin tidak tersedia."
 
 
 def _day_bounds(dt: datetime) -> tuple[datetime, datetime]:
@@ -78,11 +75,6 @@ def _day_to_indo(day_name_en: str) -> str:
     "Sunday": "Minggu",
   }
   return mapping.get(day_name_en, "Minggu")
-
-
-def save_upload_file(upload: UploadFile, dest: str) -> None:
-  with open(dest, "wb") as f:
-    shutil.copyfileobj(upload.file, f)  # stream, no read() besar ke memori
 
 
 def save_bytes_to_file(file_bytes: bytes, dest: str) -> None:
@@ -162,10 +154,6 @@ async def validate_check_in_attendance(
     & Q(status="approved")
   ).exists()
 
-  is_holiday = await HariLibur.filter(tanggal=now.date()).exists()
-  if is_holiday:
-    raise HTTPException(status_code=403, detail=MESSAGE_HOLIDAY)
-
   if bool(has_checkin) or bool(in_pengajuan):
     raise HTTPException(
       status_code=403,
@@ -222,20 +210,18 @@ async def _get_db_day_and_time() -> tuple[str, time]:
   return _day_to_indo(now_jkt.strftime("%A")), now_jkt.time()
 
 
-async def _get_shift_start_time_for_employee(
+async def _get_optional_shift_start_time(
   id_karyawan: str,
   day_name_indo: str,
-) -> time:
+) -> time | None:
+  """Mengambil jam mulai shift karyawan; mengembalikan None jika hari libur/off."""
   weekly_schedule = await JadwalMingguanKaryawan.filter(
     karyawan_id=id_karyawan,
     hari=day_name_indo,
   ).limit(1)
   weekly_schedule = weekly_schedule[0] if weekly_schedule else None
   if not weekly_schedule:
-    raise HTTPException(
-      status_code=404,
-      detail=f"Jadwal mingguan untuk hari {day_name_indo} tidak ditemukan",
-    )
+    return None
 
   schedule = await JadwalKerja.filter(
     hari_dalam_seminggu=day_name_indo,
@@ -244,13 +230,7 @@ async def _get_shift_start_time_for_employee(
   schedule = schedule[0] if schedule else None
 
   if not schedule or not schedule.shift_mulai:
-    raise HTTPException(
-      status_code=404,
-      detail=(
-        f"Jadwal kerja untuk hari {day_name_indo} "
-        f"dengan shift {weekly_schedule.kode_shift} tidak ditemukan"
-      ),
-    )
+    return None
 
   return _normalize_db_time(schedule.shift_mulai)
 
@@ -290,19 +270,30 @@ async def store_check_in_attendance(
     raise HTTPException(status_code=500, detail="Konfigurasi aplikasi tidak ditemukan")
 
   is_holiday = await HariLibur.filter(tanggal=now.date()).exists()
-  if is_holiday:
-    raise HTTPException(status_code=403, detail=MESSAGE_HOLIDAY)
-
-  shift_mulai_time = await _get_shift_start_time_for_employee(
+  shift_mulai_time = await _get_optional_shift_start_time(
     id_karyawan=user["id_karyawan"],
     day_name_indo=day_name_indo,
   )
+  is_off_day = is_holiday or (shift_mulai_time is None)
+  is_lembur_libur = is_off_day
 
-  batas_waktu_checkin = datetime.combine(now.date(), shift_mulai_time) + timedelta(
-    minutes=config.toleransi_terlambat
-  )
-  waktu_checkin_sekarang = datetime.combine(now.date(), db_now_time)
-  is_telat = 1 if waktu_checkin_sekarang > batas_waktu_checkin else 0
+  if is_off_day:
+    is_telat = 0
+  else:
+    batas_waktu_checkin = datetime.combine(now.date(), shift_mulai_time) + timedelta(
+      minutes=config.toleransi_terlambat
+    )
+    waktu_checkin_sekarang = datetime.combine(now.date(), db_now_time)
+    is_telat = 1 if waktu_checkin_sekarang > batas_waktu_checkin else 0
+
+  approved_holiday_lembur = None
+  if is_off_day:
+    approved_holiday_lembur = await PengajuanLembur.filter(
+      karyawan_id=user["id_karyawan"],
+      tanggal=now.date(),
+      jenis_lembur="lembur_libur",
+      status="approved",
+    ).first()
 
   # 1. Baca bytes foto agar bisa langsung diverifikasi oleh InsightFace
   photo_bytes = await photo.read()
@@ -331,6 +322,11 @@ async def store_check_in_attendance(
     status_absen = "pending"
     approval_source = "manual"
 
+  # Opsi B: Jika check-in hari Minggu/libur tanpa izin lembur_libur approved, wajib review admin
+  if is_off_day and not approved_holiday_lembur:
+    status_absen = "pending"
+    approval_source = "manual"
+
   # 3. Simpan data absensi ke database
   filename = f"{uuid.uuid4()}.jpg"
   file_location = os.path.join(FOTO_CHECKIN, filename)
@@ -347,7 +343,7 @@ async def store_check_in_attendance(
     if already_checked_in:
       raise HTTPException(status_code=403, detail=MESSAGE_ALREADY_CHECKIN)
 
-    await Absensi.create(
+    created_absensi = await Absensi.create(
       karyawan_id=user["id_karyawan"],
       tanggal_absen=now,
       check_in=now,
@@ -360,8 +356,36 @@ async def store_check_in_attendance(
       face_score_checkin=face_score_checkin,
       face_status_checkin=face_status_checkin,
       approval_source=approval_source,
+      is_lembur_libur=is_lembur_libur,
       using_db=db,
     )
+
+    # Jika masuk di hari libur/Minggu, catat atau tautkan record pengajuan_lembur (lembur_libur)
+    if is_off_day:
+      existing_lembur = await PengajuanLembur.filter(
+        karyawan_id=user["id_karyawan"],
+        tanggal=now.date(),
+        jenis_lembur="lembur_libur",
+        status__in=["pending", "approved"],
+      ).using_db(db).first()
+
+      if existing_lembur:
+        await PengajuanLembur.filter(id_lembur=existing_lembur.id_lembur).using_db(db).update(
+          id_absensi=created_absensi.id_absensi,
+          jam_mulai=existing_lembur.jam_mulai or now.time(),
+        )
+      else:
+        await PengajuanLembur.create(
+          karyawan_id=user["id_karyawan"],
+          id_absensi=created_absensi.id_absensi,
+          tanggal=now.date(),
+          jenis_lembur="lembur_libur",
+          jam_mulai=now.time(),
+          durasi_menit=0,
+          keterangan="Check-in otomatis pada hari libur/Minggu",
+          status="pending",
+          using_db=db,
+        )
 
   data_karyawan_rows = await Karyawan.filter(id_karyawan=user["id_karyawan"]).limit(1).values(
     "id_karyawan", "nama_karyawan"
@@ -469,6 +493,27 @@ async def store_check_out_attendance(
       status_absen=new_status_absen,
       approval_source=new_approval_source,
     )
+
+    # Jika ini absensi lembur libur, perbarui jam_selesai dan durasi_menit secara otomatis
+    if getattr(absensi, "is_lembur_libur", False):
+      lembur_libur_row = await PengajuanLembur.filter(
+        karyawan_id=user["id_karyawan"],
+        tanggal=now.date(),
+        jenis_lembur="lembur_libur",
+        status__in=["pending", "approved"],
+      ).using_db(db).first()
+
+      if lembur_libur_row:
+        durasi_aktual = (
+          max(0, int((now - absensi.check_in).total_seconds() // 60))
+          if absensi.check_in
+          else 0
+        )
+        await PengajuanLembur.filter(id_lembur=lembur_libur_row.id_lembur).using_db(db).update(
+          id_absensi=absensi.id_absensi,
+          jam_selesai=now.time(),
+          durasi_menit=durasi_aktual,
+        )
 
   data_karyawan_rows = await Karyawan.filter(id_karyawan=user["id_karyawan"]).limit(1).values(
     "id_karyawan", "nama_karyawan"

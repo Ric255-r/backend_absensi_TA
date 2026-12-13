@@ -22,6 +22,7 @@ class Absensi(AuditableModel):
   face_status_checkin = fields.CharField(max_length=30, null=True)
   face_status_checkout = fields.CharField(max_length=30, null=True)
   approval_source = fields.CharField(max_length=20, default="manual")
+  is_lembur_libur = fields.BooleanField(default=False)
   id_karyawan = fields.CharField(max_length=20)
   karyawan = fields.ForeignKeyField(
     "models.Karyawan",

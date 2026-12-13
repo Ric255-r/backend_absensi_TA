@@ -57,6 +57,7 @@ class KonfigurasiItemResponse(BaseModel):
   maks_hari_cuti: int
   face_auto_approve_enabled: bool = True
   face_similarity_threshold: float = 0.60
+  min_durasi_lembur_menit: int = 30
 
 
 class DashboardKaryawanCountResponse(BaseModel):
@@ -154,3 +155,4 @@ class DashboardAbsensiItemResponse(BaseModel):
   face_status_checkin: str | None = None
   face_status_checkout: str | None = None
   approval_source: str | None = None
+  is_lembur_libur: bool = False

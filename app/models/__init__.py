@@ -9,6 +9,7 @@ from app.models.karyawan import Karyawan
 from app.models.karyawan_face_dataset import KaryawanFaceDataset
 from app.models.konfigurasi_aplikasi import KonfigurasiAplikasi
 from app.models.pengajuan_absen import PengajuanAbsen
+from app.models.pengajuan_lembur import PengajuanLembur
 from app.models.subscription import Subscription
 
 __all__ = [
@@ -19,6 +20,7 @@ __all__ = [
   "Departemen",
   "Absensi",
   "PengajuanAbsen",
+  "PengajuanLembur",
   "KonfigurasiAplikasi",
   "JadwalKerja",
   "JadwalMingguanKaryawan",

@@ -1,4 +1,4 @@
-from typing import Literal, Optional
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -50,11 +50,25 @@ class KonfigurasiUpdateRequest(BaseModel):
   maks_hari_cuti: int
   face_auto_approve_enabled: bool = True
   face_similarity_threshold: float = Field(default=0.60, ge=0.30, le=0.95)
+  min_durasi_lembur_menit: int = Field(default=30, ge=0, le=480)
 
 
 class FaceDatasetReviewRequest(BaseModel):
   status: Literal["approved", "rejected"]
   alasan_penolakan: str | None = None
+
+
+class LemburReviewRequest(BaseModel):
+  status: Literal["approved", "rejected"]
+  alasan_penolakan: str | None = None
+
+
+class LemburAssignRequest(BaseModel):
+  id_karyawan: str
+  tanggal: str
+  keterangan: str
+  jam_mulai: str | None = None
+  jam_selesai: str | None = None
 
 
 class JadwalUpdateRequest(BaseModel):

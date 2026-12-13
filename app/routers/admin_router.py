@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
 from fastapi_jwt import JwtAuthorizationCredentials
 
-from app.controllers import admin_controller, face_controller
+from app.controllers import admin_controller, face_controller, lembur_controller
 from app.core.audit import enable_audit, set_audit_actor
 from app.core.roles import ADMIN_ROLES, normalize_role
 from app.dependencies import require_active_admin_subscription
@@ -17,6 +17,8 @@ from app.schemas.requests.admin import (
   KaryawanCreateRequest,
   KaryawanUpdateRequest,
   KonfigurasiUpdateRequest,
+  LemburAssignRequest,
+  LemburReviewRequest,
   UpdatePengajuanRequest,
   UpdateStatusAbsensiRequest,
 )
@@ -582,6 +584,70 @@ async def delete_face_dataset(
   try:
     return await face_controller.delete_employee_face_dataset(
       id_karyawan=id_karyawan,
+      actor=user,
+    )
+  except HTTPException as e:
+    return JSONResponse(
+      content={"status": "error", "message": e.detail},
+      status_code=e.status_code,
+    )
+  except Exception as e:
+    return JSONResponse(content={"status": "error", "message": str(e)}, status_code=500)
+
+
+@router.get("/lembur")
+async def get_admin_lembur(
+  status: str | None = Query(None),
+  jenis_lembur: str | None = Query(None),
+):
+  try:
+    return await lembur_controller.get_all_lembur_for_admin(
+      status_filter=status,
+      jenis_filter=jenis_lembur,
+    )
+  except HTTPException as e:
+    return JSONResponse(
+      content={"status": "error", "message": e.detail},
+      status_code=e.status_code,
+    )
+  except Exception as e:
+    return JSONResponse(content={"status": "error", "message": str(e)}, status_code=500)
+
+
+@router.put("/lembur/{id_lembur}/review", response_model=APIMessage)
+async def review_admin_lembur(
+  id_lembur: int,
+  payload: LemburReviewRequest,
+  user: JwtAuthorizationCredentials = Depends(verify_jwt_admin),
+):
+  try:
+    return await lembur_controller.review_lembur_by_admin(
+      id_lembur=id_lembur,
+      status=payload.status,
+      alasan_penolakan=payload.alasan_penolakan,
+      actor=user,
+    )
+  except HTTPException as e:
+    return JSONResponse(
+      content={"status": "error", "message": e.detail},
+      status_code=e.status_code,
+    )
+  except Exception as e:
+    return JSONResponse(content={"status": "error", "message": str(e)}, status_code=500)
+
+
+@router.post("/lembur/assign", response_model=APIMessage)
+async def assign_admin_lembur_libur(
+  payload: LemburAssignRequest,
+  user: JwtAuthorizationCredentials = Depends(verify_jwt_admin),
+):
+  try:
+    return await lembur_controller.assign_holiday_overtime_by_admin(
+      id_karyawan=payload.id_karyawan,
+      tanggal_str=payload.tanggal,
+      keterangan=payload.keterangan,
+      jam_mulai_str=payload.jam_mulai,
+      jam_selesai_str=payload.jam_selesai,
       actor=user,
     )
   except HTTPException as e:
