@@ -1,8 +1,10 @@
-﻿from tortoise import fields
+from tortoise import fields
 from app.core.audit import AuditableModel
 
 
 class Akun(AuditableModel):
+  audit_exclude = {"passwd"}
+
   username = fields.CharField(pk=True, max_length=100)
   passwd = fields.CharField(max_length=255)
   roles = fields.CharField(max_length=50, default="karyawan")

@@ -6,6 +6,7 @@ from fastapi import Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from app.core.audit import AuditContextMiddleware
 from app.core.config import get_env_bool, get_env_str
 from app.core.database import init_tortoise
 from app.routers import api_router
@@ -26,6 +27,7 @@ app.add_middleware(
   allow_methods=["*"],
   allow_headers=["*"],
 )
+app.add_middleware(AuditContextMiddleware)
 
 
 @app.exception_handler(Exception)

@@ -3,6 +3,8 @@ from app.core.audit import AuditableModel
 
 
 class KaryawanFaceDataset(AuditableModel):
+  audit_exclude = {"embedding"}
+
   id_face = fields.IntField(pk=True)
   karyawan = fields.ForeignKeyField(
     "models.Karyawan",
