@@ -265,6 +265,7 @@ async def get_konfigurasi():
       "maks_hari_cuti",
       "face_auto_approve_enabled",
       "face_similarity_threshold",
+      "min_durasi_lembur_menit",
     )
   )
   return items[0] if items else None
@@ -312,6 +313,7 @@ async def get_absensi(tgl: str | None = None):
       "face_status_checkin",
       "face_status_checkout",
       "approval_source",
+      "is_lembur_libur",
       "karyawan__nama_karyawan",
       "karyawan__departemen__nama_departemen",
     )
@@ -364,6 +366,7 @@ async def get_absensi(tgl: str | None = None):
       "face_status_checkin": data["face_status_checkin"],
       "face_status_checkout": data["face_status_checkout"],
       "approval_source": data["approval_source"],
+      "is_lembur_libur": bool(data.get("is_lembur_libur", False)),
     }
     hasil_akhir.append(item_bersih)
 
@@ -1409,6 +1412,7 @@ async def update_konfigurasi(
   konfigurasi.maks_hari_cuti = payload.maks_hari_cuti
   konfigurasi.face_auto_approve_enabled = payload.face_auto_approve_enabled
   konfigurasi.face_similarity_threshold = payload.face_similarity_threshold
+  konfigurasi.min_durasi_lembur_menit = payload.min_durasi_lembur_menit
   await konfigurasi.save()
   return {"status": "ok", "message": "Sukses Simpan Data"}
 
